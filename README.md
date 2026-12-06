@@ -13,7 +13,8 @@
 
 > **✨ 修复逻辑、简化操作、增加功能、节省内存、一键启动无需配置**
 
-> **⚠️ 注意：** 功能更新频繁，请查看最新的[配置文件](https://github.com/beck-8/subs-check/blob/master/config/config.example.yaml)以获取最新功能。
+> **⚠️ 注意：** 功能更新频繁，请查看最新的[配置文件](https://github.com/beck-8/subs-check/blob/master/config/config.example.yaml)以获取最新功能。  
+> **⚠️ 注意：** 如果想要查看功能更新，可以参照 [示例配置提交历史](https://github.com/beck-8/subs-check/commits/master/config/config.example.yaml),这里有变动说明有更功能/逻辑更新
 
 ## 📸 预览
 
@@ -53,7 +54,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/beck-8/subs-check/master/ins
 bash <(wget -qO- https://raw.githubusercontent.com/beck-8/subs-check/master/install.sh)
 
 # 如果无法访问 GitHub，可使用代理
-bash <(curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/beck-8/subs-check/master/install.sh)
+bash <(curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/beck-8/subs-check/master/install.sh) https://ghfast.top/
 
 # Alpine 等无 bash 环境
 wget -qO /tmp/install.sh https://raw.githubusercontent.com/beck-8/subs-check/master/install.sh && sh /tmp/install.sh && rm -f /tmp/install.sh
@@ -63,7 +64,7 @@ wget -qO /tmp/install.sh https://raw.githubusercontent.com/beck-8/subs-check/mas
   <summary>脚本说明</summary>
 
 安装脚本会自动执行以下操作：
-1. 检测系统架构（x86_64 / aarch64 / armv7 / i386）
+1. 检测系统架构（x86_64 / aarch64）
 2. 从 GitHub Releases 下载最新版本
 3. 安装到 `/opt/subs-check` 目录
 4. 配置 systemd 服务
@@ -191,11 +192,18 @@ services:
 
 下载 [Releases](https://github.com/beck-8/subs-check/releases) 中适合的版本，解压后直接运行即可。
 
+发行包支持 Linux、Windows 和 macOS 的 x86_64 与 arm64。内置 Node.js 24 的 macOS 发行包需要 macOS 13.5 或更高版本。
+
 ### 🖥️ 源码运行
 
 ```bash
+go run ./internal/cmd/prepare-assets
 go run . -f ./config/config.yaml
 ```
+
+首次从源码运行或执行 `go test ./...` 前，先准备当前平台的内置 Node.js 和 Sub-Store。上面的命令会下载固定版本、校验 SHA-256，并复用已经校验的本地资源。`make build` 会自动执行这一步，`make prepare-assets-all` 可提前准备所有发行平台的资源。
+
+升级内置资源时，修改 `internal/cmd/prepare-assets/main.go`。升级 Node.js 需要更新 `nodeVersion` 和官方 `SHASUMS256.txt` 中对应的校验值。升级 Sub-Store 只需修改 `subStoreVersion`，构建工具会自动读取对应 GitHub Release 中 `sub-store.bundle.js` 的 SHA-256 并校验下载。
 
 ## 🔔 通知渠道配置（可选）
 <details>
@@ -306,6 +314,13 @@ http://127.0.0.1:8299/api/file/mihomo
 | `http://127.0.0.1:8199/sub/all.yaml`   | Clash 格式节点 |由subs-check直接生成|
 | `http://127.0.0.1:8199/sub/mihomo.yaml`| 带分流规则的 Mihomo/Clash 订阅 |从上方sub-store转换下载后提供|
 | `http://127.0.0.1:8199/sub/base64.txt` | Base64 格式订阅 |从上方sub-store转换下载后提供|
+| `http://127.0.0.1:8199/export/surge` 等 | Surge / Loon / Quantumult X / Shadowrocket / Stash / Surfboard / Egern / Clash.Meta / Clash / sing-box / URI 订阅 |在 Web 控制面板生成后提供|
+
+> 检测结果与导出订阅：检测完成后，点击控制面板里的「测速」卡片进入 `/admin/results`，可以筛选、排序本轮节点（协议、服务器、SNI、TLS/UDP、流媒体解锁、速度），并按客户端生成订阅链接。
+> - 只有在控制面板（需要 API 密钥）生成过的格式才能通过 `/export/<格式>` 访问，公开访问不会触发 sub-store 转换
+> - 生成过的格式每轮检测完成后自动更新，程序重启后继续有效；在「导出订阅」中停用后链接失效
+> - 需要启用 sub-store（`sub-store-port`）
+> - 结果快照和生成的订阅保存在配置文件所在目录的 `cache/` 下（Docker 挂载的 `/app/config` 会一并持久化），文件含节点凭据，请勿公开该目录
 
 ## 🗺️ 架构图
 <details>
@@ -317,11 +332,12 @@ graph TD
     subgraph subs-check 处理流程
         B -->|转成 YAML 格式| B1[节点去重]
         B1 -->|去除冗余节点| B2[测活]
-        B2 -->|节点可用| B3[测速]
+        B2 -->|节点可用| B3[流媒体+重命名]
         B2 -->|节点不可用| X[丢弃]
-        B3 -->|测速达标| B4[流媒体测试]
-        B3 -->|测速不达标| X[丢弃]
-        B4 -->|解锁检测| B5[生成 all.yaml]
+        B3 -->|filter 通过| B4[测速]
+        B3 -->|filter 不通过| X[丢弃]
+        B4 -->|测速达标| B5[生成 all.yaml]
+        B4 -->|测速不达标| X[丢弃]
     end
     B5 -->|保存到 output 目录| C[output 目录]
     B5 -->|上传 all.yaml| D[sub-store]
